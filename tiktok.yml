@@ -1,0 +1,42 @@
+name: TikTok monitor
+
+on:
+  schedule:
+    - cron: "7 * * * *"   # cada hora, al minuto 7 (hora UTC). Evitamos el minuto 0, que va más congestionado.
+  workflow_dispatch:       # permite lanzarlo a mano desde la pestaña Actions
+
+concurrency:
+  group: tiktok-monitor    # nunca corren dos a la vez (evita mensajes duplicados)
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      WHISPER_MODELO: base  # más liviano que "small": el runner de GitHub no tiene GPU
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Cache del modelo de transcripción
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/huggingface
+          key: whisper-${{ env.WHISPER_MODELO }}
+
+      - run: pip install -r requirements.txt
+
+      - run: python -m tiktokmonitor.main
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
