@@ -2,3 +2,5 @@ yt-dlp
 supabase
 python-dotenv
 requests
+faster-whisper
+av<19   # faster-whisper 1.2.1 aún usa un parámetro que av 19 eliminó
