@@ -16,6 +16,7 @@ def _descargar_audio(url_video: str, carpeta: Path) -> Path | None:
     opciones = {
         "quiet": True,
         "no_warnings": True,
+        "noprogress": True,   # sin la barra de progreso de descarga (ensucia el log)
         "format": "bestaudio/best",
         "outtmpl": str(carpeta / "audio.%(ext)s"),
         # Los videos más largos que el límite se saltan sin descargarse.

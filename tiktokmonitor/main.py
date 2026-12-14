@@ -1,9 +1,11 @@
 """
 Monitor de perfiles de TikTok.
 
-Por cada perfil: lee sus últimos videos, calcula su promedio de vistas/likes
-y avisa por Telegram de los videos nuevos que superan ese promedio.
-Si en una revisión no se envía ningún video, manda un resumen con la hora.
+Por cada perfil: lee sus últimos videos y avisa por Telegram de cada video nuevo
+(con su transcripción), una sola vez por video. Si ENVIAR_SOLO_RELEVANTES está
+activo, avisa solo de los que superan el promedio del perfil.
+Si en una revisión no se envía nada, manda (con la frecuencia configurada) un
+resumen con la hora.
 
 Uso:  python -m <nombre_de_la_carpeta>.main
 """
@@ -45,33 +47,41 @@ def procesar_perfil(
         print(f"@{perfil}: sin videos recientes.")
         return ResultadoPerfil(perfil, EstadoPerfil.SIN_VIDEOS_RECIENTES)
 
-    stats = estadisticas.calcular_estadisticas(videos, ahora)
-    if stats is None:
-        print(
-            f"ℹ️  @{perfil}: se leyeron {len(videos)} videos, pero muy pocos tienen edad "
-            f"suficiente para calcular el promedio, se omite."
-        )
-        return ResultadoPerfil(perfil, EstadoPerfil.SIN_DATOS_SUFICIENTES)
+    # El promedio del perfil solo hace falta si se filtra por relevancia.
+    stats = None
+    if config.ENVIAR_SOLO_RELEVANTES:
+        stats = estadisticas.calcular_estadisticas(videos, ahora)
+        if stats is None:
+            print(
+                f"ℹ️  @{perfil}: se leyeron {len(videos)} videos, pero muy pocos tienen edad "
+                f"suficiente para calcular el promedio, se omite."
+            )
+            return ResultadoPerfil(perfil, EstadoPerfil.SIN_DATOS_SUFICIENTES)
 
     ya_enviados = repo.ids_notificados([v.id for v in nuevos])
-    candidatos = [v for v in nuevos if v.id not in ya_enviados]
-
-    print(
-        f"@{perfil}: promedio {stats.promedio_vistas:,.0f} vistas / "
-        f"{stats.promedio_likes:,.0f} likes (base: {stats.videos_analizados} de {len(videos)} videos leídos) "
-        f"| {len(candidatos)} videos nuevos por evaluar"
+    # Del más antiguo al más nuevo, para que lleguen en orden cronológico.
+    candidatos = sorted(
+        (v for v in nuevos if v.id not in ya_enviados), key=lambda v: v.fecha_publicacion
     )
+
+    detalle = (
+        f" | promedio {stats.promedio_vistas:,.0f} vistas / {stats.promedio_likes:,.0f} likes"
+        if stats
+        else ""
+    )
+    print(f"@{perfil}: {len(candidatos)} videos nuevos por notificar{detalle}")
 
     notificados = 0
     for video in candidatos:
-        relevante = estadisticas.es_relevante(video, stats)
-        vistas_x, likes_x = estadisticas.multiplos(video, stats)
-        print(
-            f"   {'🔥' if relevante else '·'} {video.id}: {video.vistas:,} vistas ({vistas_x:.1f}x) "
-            f"/ {video.likes:,} likes ({likes_x:.1f}x)  [mínimo {config.FACTOR_RELEVANTE}x]"
-        )
-        if not relevante:
-            continue  # se reevaluará en la próxima corrida mientras siga siendo "nuevo"
+        if stats is not None:
+            relevante = estadisticas.es_relevante(video, stats)
+            vistas_x, likes_x = estadisticas.multiplos(video, stats)
+            print(
+                f"   {'🔥' if relevante else '·'} {video.id}: {video.vistas:,} vistas ({vistas_x:.1f}x) "
+                f"/ {video.likes:,} likes ({likes_x:.1f}x)  [mínimo {config.FACTOR_RELEVANTE}x]"
+            )
+            if not relevante:
+                continue  # se reevaluará en la próxima corrida mientras siga siendo "nuevo"
         try:
             transcripcion = transcriptor.transcribir(video.url) if transcriptor else None
             telegram_notifier.enviar_video(
@@ -82,9 +92,18 @@ def procesar_perfil(
             print(f"✅ Notificado: {video.url}")
         except Exception as error:
             print(f"❌ Error notificando {video.url}: {error}")
+        sleep(config.PAUSA_ENTRE_ENVIOS_SEG)
 
     return ResultadoPerfil(
         perfil, EstadoPerfil.REVISADO, nuevos_evaluados=len(candidatos), notificados=notificados
+    )
+
+
+def _toca_resumen(hora_local: datetime) -> bool:
+    """Con revisiones frecuentes, el resumen solo sale en la primera revisión de cada bloque de horas."""
+    return (
+        hora_local.minute < config.INTERVALO_REVISION_MIN
+        and hora_local.hour % config.RESUMEN_CADA_HORAS == 0
     )
 
 
@@ -94,6 +113,9 @@ def avisar_sin_novedades(resultados: list[ResultadoPerfil], ahora: datetime) -> 
         return
 
     hora_local = a_hora_local(ahora)
+    if not _toca_resumen(hora_local):
+        return
+
     try:
         telegram_notifier.enviar_resumen(
             config.TELEGRAM_TOKEN, config.TELEGRAM_CHAT_ID, resultados, hora_local.strftime("%H:%M")

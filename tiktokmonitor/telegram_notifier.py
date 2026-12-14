@@ -4,26 +4,36 @@ import html
 
 import requests
 
+from . import config
 from .modelos import EstadisticasPerfil, EstadoPerfil, ResultadoPerfil, Video
 from .tiempo import a_hora_local
 
 LIMITE_TRANSCRIPCION = 3000   # caracteres por mensaje (Telegram admite 4096 en total)
 
 
-def _armar_texto(video: Video, stats: EstadisticasPerfil) -> str:
-    vistas_x = video.vistas / stats.promedio_vistas if stats.promedio_vistas else 0
-    likes_x = video.likes / stats.promedio_likes if stats.promedio_likes else 0
-
+def _armar_texto(video: Video, stats: EstadisticasPerfil | None) -> str:
+    """Con `stats` (modo "solo relevantes") compara contra el promedio del perfil; sin ellas, muestra los números tal cual."""
     descripcion = html.escape(video.descripcion)
     if len(descripcion) > 300:
         descripcion = descripcion[:297] + "..."
 
+    if stats is None:
+        titulo = "🆕 <b>Nuevo video de @{}</b>".format(html.escape(video.perfil))
+        metricas = f"👁 {video.vistas:,} vistas\n❤️ {video.likes:,} likes"
+    else:
+        vistas_x = video.vistas / stats.promedio_vistas if stats.promedio_vistas else 0
+        likes_x = video.likes / stats.promedio_likes if stats.promedio_likes else 0
+        titulo = "🔥 <b>Video relevante de @{}</b>".format(html.escape(video.perfil))
+        metricas = (
+            f"👁 {video.vistas:,} vistas ({vistas_x:.1f}x su promedio de {stats.promedio_vistas:,.0f})\n"
+            f"❤️ {video.likes:,} likes ({likes_x:.1f}x su promedio de {stats.promedio_likes:,.0f})"
+        )
+
     return (
-        f"🔥 <b>Video relevante de @{html.escape(video.perfil)}</b>\n"
+        f"{titulo}\n"
         f"🗓 Publicado: {a_hora_local(video.fecha_publicacion):%d/%m/%Y %H:%M}\n\n"
         f"{descripcion}\n\n"
-        f"👁 {video.vistas:,} vistas ({vistas_x:.1f}x su promedio de {stats.promedio_vistas:,.0f})\n"
-        f"❤️ {video.likes:,} likes ({likes_x:.1f}x su promedio de {stats.promedio_likes:,.0f})\n\n"
+        f"{metricas}\n\n"
         f'<a href="{video.url}">Ver en TikTok</a>'
     )
 
@@ -42,7 +52,7 @@ def _dividir(texto: str, limite: int) -> list[str]:
     return trozos
 
 
-def _armar_mensajes(video: Video, stats: EstadisticasPerfil, transcripcion: str | None) -> list[str]:
+def _armar_mensajes(video: Video, stats: EstadisticasPerfil | None, transcripcion: str | None) -> list[str]:
     """El primer mensaje lleva la alerta y el inicio de la transcripción; el resto, la continuación."""
     principal = _armar_texto(video, stats)
     if not transcripcion:
@@ -62,7 +72,9 @@ def _describir(resultado: ResultadoPerfil) -> str:
     if resultado.estado is EstadoPerfil.SIN_DATOS_SUFICIENTES:
         return "pocos videos para calcular su promedio"
     if resultado.nuevos_evaluados:
-        return f"{resultado.nuevos_evaluados} nuevos, ninguno superó su promedio"
+        if config.ENVIAR_SOLO_RELEVANTES:
+            return f"{resultado.nuevos_evaluados} nuevos, ninguno superó su promedio"
+        return f"{resultado.nuevos_evaluados} nuevos, pero no se pudieron enviar"
     return "sin videos nuevos"
 
 
@@ -70,7 +82,8 @@ def _armar_resumen(resultados: list[ResultadoPerfil], hora: str) -> str:
     lineas = "\n".join(
         f"• @{html.escape(r.perfil)}: {_describir(r)}" for r in resultados
     )
-    return f"🕐 <b>Revisión de las {hora}</b>\nNo hay videos nuevos relevantes.\n\n{lineas}"
+    calificativo = " relevantes" if config.ENVIAR_SOLO_RELEVANTES else ""
+    return f"🕐 <b>Revisión de las {hora}</b>\nNo hay videos nuevos{calificativo}.\n\n{lineas}"
 
 
 def _enviar_mensaje(token: str, chat_id: str, texto: str) -> None:
@@ -100,7 +113,7 @@ def enviar_video(
     token: str,
     chat_id: str,
     video: Video,
-    stats: EstadisticasPerfil,
+    stats: EstadisticasPerfil | None,
     transcripcion: str | None = None,
 ) -> None:
     for mensaje in _armar_mensajes(video, stats, transcripcion):
